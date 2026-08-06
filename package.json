@@ -1,0 +1,17 @@
+{
+  "name": "car-games",
+  "version": "1.0.0",
+  "description": "A 3D racing game built with Three.js",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild js/main.js --bundle --format=iife --outfile=dist/bundle.js --minify",
+    "dev": "esbuild js/main.js --bundle --format=iife --outfile=dist/bundle.js --sourcemap --watch",
+    "start": "node server.js",
+    "test": "node tests/sim.test.mjs"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.1",
+    "three": "^0.185.1"
+  }
+}

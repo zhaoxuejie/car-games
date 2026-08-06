@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Turbo Rush — 3D 赛车</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #0b1420; }
+  body { font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; color: #fff; }
+
+  #game { position: fixed; inset: 0; }
+  canvas { display: block; }
+
+  /* ---------- HUD ---------- */
+  #hud { position: fixed; inset: 0; pointer-events: none; display: none; }
+  #speedo {
+    position: absolute; right: 28px; bottom: 26px; width: 180px; height: 180px;
+    background: radial-gradient(circle at 50% 45%, rgba(20,30,50,.85), rgba(8,12,22,.92));
+    border: 2px solid rgba(120,200,255,.35); border-radius: 50%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    box-shadow: 0 0 30px rgba(0,150,255,.25), inset 0 0 20px rgba(0,0,0,.6);
+  }
+  #speed-num { font-size: 40px; font-weight: 700; line-height: 1; letter-spacing: 1px;
+    text-shadow: 0 0 12px rgba(0,180,255,.8); }
+  #speed-unit { font-size: 13px; color: #8fb8d8; margin-top: 2px; }
+  #lap-info {
+    position: absolute; left: 28px; top: 24px; background: rgba(10,16,28,.72);
+    border-left: 4px solid #ffd23f; padding: 12px 18px; border-radius: 8px;
+    font-size: 15px; line-height: 1.75; backdrop-filter: blur(4px);
+    min-width: 210px;
+  }
+  #lap-info .k { color: #8fb8d8; font-size: 12px; letter-spacing: 1px; }
+  #lap-info .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+  #lap-info .best { color: #6fd08c; }
+  #msg-center {
+    position: absolute; top: 22%; left: 50%; transform: translateX(-50%);
+    font-size: 34px; font-weight: 800; letter-spacing: 6px; text-align: center;
+    text-shadow: 0 0 20px rgba(0,180,255,.9); opacity: 0; transition: opacity .25s;
+  }
+  #checkpoint-toast {
+    position: absolute; top: 30%; left: 50%; transform: translateX(-50%);
+    font-size: 15px; color: #ffd23f; opacity: 0; transition: opacity .3s;
+  }
+  #controls-hint {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    font-size: 12px; color: rgba(255,255,255,.4); white-space: nowrap; letter-spacing: 1px;
+  }
+
+  /* ---------- 菜单 / 结算 ---------- */
+  .screen {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 20px; text-align: center;
+    background: radial-gradient(ellipse at 50% 30%, rgba(10,22,40,.72), rgba(4,8,16,.94));
+    z-index: 10;
+  }
+  .screen.hidden { display: none; }
+  .title { font-size: 72px; font-weight: 900; letter-spacing: 10px;
+    background: linear-gradient(180deg, #7ee0ff, #2f7dff 55%, #ffd23f);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    text-shadow: 0 0 40px rgba(47,125,255,.35); }
+  .subtitle { color: #9db8d0; font-size: 16px; letter-spacing: 3px; }
+  .btn {
+    pointer-events: auto; cursor: pointer; border: none; outline: none;
+    padding: 14px 46px; font-size: 19px; font-weight: 700; letter-spacing: 4px;
+    color: #06121f; border-radius: 40px;
+    background: linear-gradient(180deg, #ffd23f, #ff9d2f);
+    box-shadow: 0 8px 30px rgba(255,157,47,.35); transition: transform .12s, box-shadow .12s;
+  }
+  .btn:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 12px 40px rgba(255,157,47,.5); }
+  .btn:active { transform: translateY(0) scale(.98); }
+  .menu-keys { color: rgba(255,255,255,.55); font-size: 13px; line-height: 2; letter-spacing: 1px; }
+  .menu-keys b { color: #ffd23f; font-weight: 600; }
+
+  #result .result-title { font-size: 46px; font-weight: 900; letter-spacing: 8px;
+    background: linear-gradient(180deg, #ffd23f, #ff6b2f);
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #result .stats { font-size: 17px; line-height: 2.2; color: #cfe4f5; }
+  #result .stats b { color: #ffd23f; }
+  #countdown {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    font-size: 120px; font-weight: 900; color: #ffd23f; z-index: 9; pointer-events: none;
+    text-shadow: 0 0 40px rgba(255,210,63,.8); letter-spacing: 10px;
+  }
+  #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 11; }
+</style>
+</head>
+<body>
+<div id="game"></div>
+
+<!-- HUD -->
+<div id="hud">
+  <div id="lap-info">
+    <div><span class="k">圈数</span>&nbsp;&nbsp;<span class="v" id="lap">1 / 3</span></div>
+    <div><span class="k">本圈</span>&nbsp;&nbsp;<span class="v" id="lap-time">0:00.00</span></div>
+    <div><span class="k">最佳</span>&nbsp;&nbsp;<span class="v best" id="best-time">--:--.--</span></div>
+    <div><span class="k">总时间</span>&nbsp;&nbsp;<span class="v" id="total-time">0:00.00</span></div>
+  </div>
+  <div id="msg-center"></div>
+  <div id="checkpoint-toast"></div>
+  <div id="speedo">
+    <div id="speed-num">0</div>
+    <div id="speed-unit">km/h</div>
+  </div>
+  <div id="controls-hint">W/↑ 加速 · S/↓ 刹车 · A/D 转向 · Space 手刹 · C 视角 · R 复位 · M 静音</div>
+</div>
+
+<!-- 开始菜单 -->
+<div id="menu" class="screen">
+  <div class="title">TURBO RUSH</div>
+  <div class="subtitle">3D 街道赛车 · 完成 3 圈挑战最佳圈速</div>
+  <button class="btn" id="start-btn">开 始 比 赛</button>
+  <div class="menu-keys">
+    <b>W / ↑</b> 加速 &nbsp;·&nbsp; <b>S / ↓</b> 刹车 &nbsp;·&nbsp; <b>A / D</b> 转向 &nbsp;·&nbsp; <b>Space</b> 手刹漂移<br/>
+    <b>C</b> 切换视角 &nbsp;·&nbsp; <b>R</b> 车辆复位 &nbsp;·&nbsp; <b>M</b> 引擎声开关
+  </div>
+</div>
+
+<!-- 结算画面 -->
+<div id="result" class="screen hidden">
+  <div class="result-title">完 赛 !</div>
+  <div class="stats" id="result-stats"></div>
+  <button class="btn" id="restart-btn">再 来 一 局</button>
+</div>
+
+<div id="countdown"></div>
+<div id="flash"></div>
+
+<script src="dist/bundle.js"></script>
+</body>
+</html>
