@@ -7,7 +7,6 @@ const TOTAL_LAPS = 3;
 const ROAD_WIDTH = 22;          // 路面总宽（含两侧红白路肩）
 const SAMPLES = 600;            // 赛道曲线采样数
 const CAR_RADIUS = 3.4;         // 车辆碰撞半径（两车合计）
-const GRAVEL_BAND = 15;         // 路肩外草地缓冲带宽度
 const PLAYER_COLOR = 0xe8302f;
 const AI_COLORS = [0x2f7dff, 0x2fc96b, 0xff9d2f, 0x9b59ff, 0x17c3d6, 0xffe14d];
 
@@ -402,6 +401,10 @@ function resetPlayer() {
   player.car.group.rotation.set(0, player.yaw, 0);
   player.car.body.rotation.set(0, 0, 0);
   player.car.front.rotation.y = 0;
+  // 复位到起点 = 重新开始当前圈：里程与当前圈计时一并重置，防止刷里程作弊
+  playerProgress = 0;
+  lastPathIdx = 0;
+  lapStart = elapsed;
 }
 
 /* ============================== AI 车辆 ============================== */
@@ -415,6 +418,7 @@ AI_COLORS.forEach((color, i) => {
     t: (i + 1) * 0.006,                          // 发车错位
     speed: 30,
     x: 0, z: 0, yaw: 0,
+    bumpT: 0,                                     // 碰撞冷却
     base,
     min: 24 + Math.random() * 6,
     lane: [6.5, -6.5, 0, 6.5, -6.5, 0][i],
@@ -437,6 +441,11 @@ function updateAI(ai, dt) {
 
   // 期望速度：根据曲率
   let target = clamp(ai.base - curv[i0] * 2600, ai.min, ai.base);
+  // 碰撞冷却期让行
+  if (ai.bumpT > 0) {
+    ai.bumpT -= dt;
+    target *= 0.45;
+  }
 
   // 前方车辆检测（按弧长差）
   for (const other of ais) {
@@ -451,8 +460,8 @@ function updateAI(ai, dt) {
     let d = (pt - ai.t + 1) % 1;
     if (d < 0.028) target *= 0.4;
   }
-  // 草地减速
-  if (sideOffset(ai.x, ai.z) < -halfW) target *= 0.35;
+  // 草地减速（双侧判定，防御性）
+  if (Math.abs(sideOffset(ai.x, ai.z)) > halfW) target *= 0.35;
 
   ai.speed = lerp(ai.speed, target, 1 - Math.exp(-1.6 * dt));
   ai.t = (ai.t + ai.speed * dt / trackLength) % 1;
@@ -488,7 +497,17 @@ function collideCars(a, b) {
   b.speed = Math.hypot(bfx, bfz);
   b.yaw = Math.atan2(bfx, bfz);
 
-  bumpSound(0.5);
+  // AI 碰撞响应：AI 位置由 ai.t 决定，直接改 x/z 会被下一帧覆盖，
+  // 因此改为减速 + 沿赛道后移 + 冷却期让行（bumpT）
+  for (const car of [a, b]) {
+    if (car.t !== undefined) {
+      car.bumpT = 0.6;
+      car.speed = Math.min(car.speed, 12);
+      car.t = (car.t - 0.003 + 1) % 1;
+    }
+  }
+
+  bumpSound(0.5, 0.15);   // 音效带冷却，避免持续顶撞时每帧刷噪声
 }
 
 /* ============================== 粒子（轮胎烟 / 扬尘） ============================== */
@@ -577,8 +596,12 @@ function updateEngineSound(dt) {
   engineGain.gain.setTargetAtTime(0.05 + (s / PHYS.maxSpeed) * 0.09 + (keys['KeyW'] ? 0.02 : 0), audioCtx.currentTime, 0.1);
 }
 
-function bumpSound(strength) {
+let lastBumpAt = 0;
+function bumpSound(strength, cooldown = 0) {
   if (!audioCtx || muted) return;
+  const now = performance.now();
+  if (cooldown > 0 && now - lastBumpAt < cooldown * 1000) return;
+  lastBumpAt = now;
   const ctx = audioCtx;
   const dur = 0.12;
   const buf = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
@@ -612,7 +635,7 @@ const keys = {};
 window.addEventListener('keydown', (e) => {
   if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
   keys[e.code] = true;
-  if (e.code === 'KeyR' && state === 'racing') resetPlayer();
+  if (e.code === 'KeyR' && !e.repeat && state === 'racing') resetPlayer();
   if (e.code === 'KeyM') toggleMute();
   if (e.code === 'KeyC' && state !== 'menu') cameraMode = cameraMode === 'chase' ? 'hood' : 'chase';
 });
@@ -646,6 +669,7 @@ function resetAll() {
   ais.forEach((ai, i) => {
     ai.t = (i + 1) * 0.006;
     ai.speed = 26;
+    ai.bumpT = 0;
   });
   lap = 1; lapStart = 0; lastLapTime = 0;
   bestLap = Infinity; totalTime = 0; elapsed = 0; lastLapWarned = false;
@@ -703,16 +727,16 @@ function updatePlayer(dt) {
   player.x += Math.sin(player.yaw) * player.speed * dt;
   player.z += Math.cos(player.yaw) * player.speed * dt;
 
-  // 草地处理
-  const side = sideOffset(player.x, player.z);
-  const inGrass = Math.abs(side) > halfW + GRAVEL_BAND;
+  // 草地处理：一旦开出路面（含路肩）即减速，并软性拉回路面边缘
+  const gIdx = nearestIndex(player.x, player.z);
+  const side = (player.x - pts[gIdx].x) * norms[gIdx].x + (player.z - pts[gIdx].z) * norms[gIdx].z;
+  const inGrass = Math.abs(side) > halfW + 2;
   if (inGrass) {
     player.speed *= (1 - 1.1 * dt);
-    const i = nearestIndex(player.x, player.z);
-    const n = norms[i], p = pts[i];
+    const n = norms[gIdx], p = pts[gIdx];
     const pull = 1 - Math.exp(-1.4 * dt);
-    const targetX = p.x + n.x * (halfW + GRAVEL_BAND - 2) * Math.sign(side);
-    const targetZ = p.z + n.z * (halfW + GRAVEL_BAND - 2) * Math.sign(side);
+    const targetX = p.x + n.x * (halfW + 1) * Math.sign(side);
+    const targetZ = p.z + n.z * (halfW + 1) * Math.sign(side);
     player.x = lerp(player.x, targetX, pull);
     player.z = lerp(player.z, targetZ, pull);
     if (Math.random() < 0.5) spawnSmoke(player.x, player.z, -Math.sin(player.yaw) * 2, -Math.cos(player.yaw) * 2, true);
